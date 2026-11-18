@@ -1,5 +1,6 @@
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -17,7 +18,8 @@ class DatabaseSettings(BaseSettings):
 class Settings(DatabaseSettings):
     # kept apart so migrations can run without a secret key
     secret_key: str
-    jwt_algorithm: str = "HS256"
+    # only HMAC algorithms, a wrong value stops the app at startup
+    jwt_algorithm: Literal["HS256", "HS384", "HS512"] = "HS256"
     access_token_expire_minutes: int = 30
 
     @field_validator("secret_key")

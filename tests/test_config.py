@@ -33,3 +33,13 @@ def test_get_settings_rejects_bad_key(monkeypatch):
 def test_database_settings_do_not_need_secret_key(monkeypatch):
     monkeypatch.delenv("SECRET_KEY", raising=False)
     assert DatabaseSettings(_env_file=None).database_url.startswith("sqlite")
+
+
+def test_unknown_jwt_algorithm_is_rejected():
+    with pytest.raises(ValidationError, match="jwt_algorithm"):
+        Settings(_env_file=None, secret_key="a" * 32, jwt_algorithm="none")
+
+
+def test_other_hmac_algorithm_is_accepted():
+    settings = Settings(_env_file=None, secret_key="a" * 32, jwt_algorithm="HS512")
+    assert settings.jwt_algorithm == "HS512"
