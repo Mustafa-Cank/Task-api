@@ -1,15 +1,48 @@
-from fastapi import APIRouter, HTTPException, Request, Response, status
-from sqlalchemy import func, select
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from fastapi.exceptions import RequestValidationError
+from sqlalchemy import Select, case, func, select
 from sqlalchemy.orm import Session
 
 from app.deps import CurrentUser, DbSession
-from app.models import Task, User
-from app.schemas import TaskCreate, TaskList, TaskOut, TaskUpdate
+from app.models import Task, TaskPriority, TaskStatus, User
+from app.schemas import TaskCreate, TaskList, TaskOut, TaskSort, TaskUpdate
 
 router = APIRouter(prefix="/tasks", tags=["tasks"])
 
 # biggest id that fits in an INTEGER column on postgres
 MAX_ID = 2**31 - 1
+MAX_LIMIT = 100
+# postgres gets OFFSET as an INTEGER parameter, a bigger number would be an error
+MAX_OFFSET = 2**31 - 1
+# query parameters that only make sense once, "?status=todo&status=done" is an error
+SINGLE_VALUE_PARAMS = ("status", "priority", "sort", "limit", "offset")
+
+# sort by rank, not by the text ("high" < "low" < "medium" alphabetically)
+# comparing with the column makes the values go through the column's enum type
+PRIORITY_RANK = case(
+    (Task.priority == TaskPriority.LOW, 1),
+    (Task.priority == TaskPriority.MEDIUM, 2),
+    (Task.priority == TaskPriority.HIGH, 3),
+)
+
+
+def no_repeated_params(request: Request, _user: CurrentUser) -> None:
+    # fastapi would quietly keep only the last value, so refuse it instead.
+    # _user makes the login check run first, so a bad token still gives 401.
+    # fastapi caches dependencies per request, so the user is only loaded once
+    errors = [
+        {
+            "type": "repeated_value",
+            "loc": ("query", name),
+            "msg": f"{name} can only be given once",
+        }
+        for name in SINGLE_VALUE_PARAMS
+        if len(request.query_params.getlist(name)) > 1
+    ]
+    if errors:
+        raise RequestValidationError(errors)
 
 
 def get_task_or_404(db: Session, user: User, task_id: int) -> Task:
@@ -21,6 +54,44 @@ def get_task_or_404(db: Session, user: User, task_id: int) -> Task:
     if task is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found")
     return task
+
+
+def order_by_for(sort: TaskSort) -> list:
+    name = sort.value.lstrip("-")
+    main_key = {
+        "due_date": Task.due_date,
+        "priority": PRIORITY_RANK,
+        "created_at": Task.created_at,
+    }[name]
+    # id breaks ties in the same direction, so pages always come in the same order
+    keys = [main_key, Task.id]
+    if sort.value.startswith("-"):
+        keys = [key.desc() for key in keys]
+    if name == "due_date":
+        # tasks without a due date go last in both directions. this key is always
+        # ascending (false before true). NULLS LAST is not the same on every database
+        keys.insert(0, Task.due_date.is_(None))
+    return keys
+
+
+def build_list_queries(
+    user_id: int,
+    task_status: TaskStatus | None,
+    priority: TaskPriority | None,
+    sort: TaskSort,
+    limit: int,
+    offset: int,
+) -> tuple[Select, Select]:
+    """Return the query for one page and the query for the total count."""
+    filters = [Task.user_id == user_id]
+    if task_status is not None:
+        filters.append(Task.status == task_status)
+    if priority is not None:
+        filters.append(Task.priority == priority)
+
+    items = select(Task).where(*filters).order_by(*order_by_for(sort)).limit(limit).offset(offset)
+    total = select(func.count()).select_from(Task).where(*filters)
+    return items, total
 
 
 @router.post("", response_model=TaskOut, status_code=status.HTTP_201_CREATED)
@@ -36,12 +107,26 @@ def create_task(
     return task
 
 
-@router.get("", response_model=TaskList)
-def list_tasks(db: DbSession, user: CurrentUser) -> dict:
-    query = select(Task).where(Task.user_id == user.id)
-    items = db.scalars(query.order_by(Task.id)).all()
-    total = db.scalar(select(func.count()).select_from(query.subquery()))
-    return {"items": items, "total": total}
+@router.get("", response_model=TaskList, dependencies=[Depends(no_repeated_params)])
+def list_tasks(
+    db: DbSession,
+    user: CurrentUser,
+    # named task_status here so it does not hide fastapi's status module
+    task_status: Annotated[TaskStatus | None, Query(alias="status")] = None,
+    priority: TaskPriority | None = None,
+    sort: TaskSort = TaskSort.CREATED_AT_DESC,
+    limit: Annotated[int, Query(ge=1, le=MAX_LIMIT)] = 20,
+    offset: Annotated[int, Query(ge=0, le=MAX_OFFSET)] = 0,
+) -> dict:
+    items_query, total_query = build_list_queries(
+        user.id, task_status, priority, sort, limit, offset
+    )
+    return {
+        "items": db.scalars(items_query).all(),
+        "total": db.scalar(total_query),
+        "limit": limit,
+        "offset": offset,
+    }
 
 
 @router.get("/{task_id}", response_model=TaskOut)

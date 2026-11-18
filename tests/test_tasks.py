@@ -5,6 +5,7 @@ import pytest
 from app.models import Task
 
 NOT_FOUND = {"detail": "Task not found"}
+EMPTY_LIST = {"items": [], "total": 0, "limit": 20, "offset": 0}
 
 
 def create_task(client, headers, **fields):
@@ -160,7 +161,7 @@ def test_task_endpoints_need_a_token(client, method, url):
 def test_list_is_empty_for_new_user(client, auth_headers):
     response = client.get("/tasks", headers=auth_headers)
     assert response.status_code == 200
-    assert response.json() == {"items": [], "total": 0}
+    assert response.json() == EMPTY_LIST
 
 
 def test_list_shows_only_my_tasks(client, make_user):
@@ -171,7 +172,8 @@ def test_list_shows_only_my_tasks(client, make_user):
 
     body = client.get("/tasks", headers=me).json()
     assert body["total"] == 3
-    assert [task["id"] for task in body["items"]] == mine
+    # newest first by default
+    assert [task["id"] for task in body["items"]] == mine[::-1]
 
     body = client.get("/tasks", headers=other).json()
     assert body["total"] == 1
@@ -320,7 +322,7 @@ def test_delete_task(client, auth_headers):
     assert response.content == b""
 
     assert client.get(f"/tasks/{task['id']}", headers=auth_headers).status_code == 404
-    assert client.get("/tasks", headers=auth_headers).json() == {"items": [], "total": 0}
+    assert client.get("/tasks", headers=auth_headers).json() == EMPTY_LIST
 
 
 def test_delete_missing_task(client, auth_headers):
@@ -370,9 +372,9 @@ def test_my_list_never_shows_other_users_tasks(client, make_user):
     create_task(client, bob, title="bob 1")
     create_task(client, bob, title="bob 2")
 
-    assert client.get("/tasks", headers=alice).json() == {"items": [], "total": 0}
+    assert client.get("/tasks", headers=alice).json() == EMPTY_LIST
     titles = [t["title"] for t in client.get("/tasks", headers=bob).json()["items"]]
-    assert titles == ["bob 1", "bob 2"]
+    assert titles == ["bob 2", "bob 1"]
 
 
 def test_openapi_update_fields_that_can_not_be_null(client):

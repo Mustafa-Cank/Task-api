@@ -1,3 +1,4 @@
+import enum
 import unicodedata
 from datetime import date, datetime
 from typing import Annotated
@@ -146,6 +147,19 @@ class TaskOut(BaseModel):
     updated_at: datetime
 
 
+class TaskSort(enum.StrEnum):
+    # a minus in front means newest / latest / highest first
+    DUE_DATE = "due_date"
+    DUE_DATE_DESC = "-due_date"
+    PRIORITY = "priority"
+    PRIORITY_DESC = "-priority"
+    CREATED_AT = "created_at"
+    CREATED_AT_DESC = "-created_at"
+
+
 class TaskList(BaseModel):
     items: list[TaskOut]
+    # number of tasks matching the filters, not just this page
     total: int
+    limit: int
+    offset: int

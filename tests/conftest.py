@@ -4,10 +4,18 @@ import os
 os.environ["SECRET_KEY"] = "test-secret-key-only-for-pytest-0123456789abcdef"
 
 import pytest  # noqa: E402
+from pwdlib import PasswordHash  # noqa: E402
+from pwdlib.hashers.bcrypt import BcryptHasher  # noqa: E402
 from sqlalchemy.orm import Session, sessionmaker  # noqa: E402
 from sqlalchemy.pool import StaticPool  # noqa: E402
 
+from app import security  # noqa: E402
 from app.database import Base, make_engine  # noqa: E402
+
+# bcrypt with cost 12 is slow on purpose, the tests use the lowest cost (4)
+# so they run fast. test_security checks the real hasher still uses 12
+security.password_hash = PasswordHash((BcryptHasher(rounds=4),))
+security.dummy_hash.cache_clear()
 
 
 @pytest.fixture
