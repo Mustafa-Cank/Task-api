@@ -1,0 +1,17 @@
+# python
+__pycache__/
+*.py[cod]
+.venv/
+
+# tools
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# local data and secrets
+*.db
+.env
+*.db-journal
+*.db-wal
+*.db-shm
