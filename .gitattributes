@@ -1,0 +1,5 @@
+# keep line endings the same on every system
+* text=auto eol=lf
+
+*.png binary
+*.jpg binary
