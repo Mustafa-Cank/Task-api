@@ -1,8 +1,19 @@
-from datetime import datetime
+import unicodedata
+from datetime import date, datetime
+from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    EmailStr,
+    Field,
+    StringConstraints,
+    field_validator,
+)
 from pydantic.networks import validate_email
 
+from app.models import TaskPriority, TaskStatus
 from app.security import MAX_PASSWORD_BYTES
 
 MAX_EMAIL_LENGTH = 255
@@ -57,3 +68,84 @@ class UserOut(BaseModel):
 class Token(BaseModel):
     access_token: str
     token_type: str = "bearer"
+
+
+# tasks
+
+
+def is_control(char: str) -> bool:
+    # NUL, escape and other non printing characters (postgres refuses NUL)
+    return unicodedata.category(char) == "Cc"
+
+
+def is_line_break(char: str) -> bool:
+    # unicode line and paragraph separators, shown as a new line by many clients
+    return unicodedata.category(char) in ("Zl", "Zp")
+
+
+def check_title(value: str) -> str:
+    if any(is_control(char) or is_line_break(char) for char in value):
+        raise ValueError("title can not contain control characters or line breaks")
+    # zero width characters alone would look like an empty title
+    if all(char.isspace() or unicodedata.category(char) == "Cf" for char in value):
+        raise ValueError("title can not be empty")
+    return value
+
+
+def check_description(value: str) -> str:
+    # line breaks and tabs are fine in a longer text
+    if any(is_control(char) and char not in "\n\r\t" for char in value):
+        raise ValueError("description can not contain control characters")
+    return value
+
+
+# spaces are stripped first, then the length is checked
+Title = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, min_length=1, max_length=200),
+    AfterValidator(check_title),
+]
+Description = Annotated[str, Field(max_length=5000), AfterValidator(check_description)]
+
+
+class TaskCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    title: Title
+    description: Description | None = None
+    status: TaskStatus = TaskStatus.TODO
+    priority: TaskPriority = TaskPriority.MEDIUM
+    due_date: date | None = None
+
+
+class TaskUpdate(BaseModel):
+    """Body for PATCH, only the fields that are sent get changed."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    # these can be left out, but not set to null. pydantic does not check
+    # defaults, so None here only means "not sent"
+    title: Title = None  # type: ignore[assignment]
+    status: TaskStatus = None  # type: ignore[assignment]
+    priority: TaskPriority = None  # type: ignore[assignment]
+    # null is allowed here, it clears the value
+    description: Description | None = None
+    due_date: date | None = None
+
+
+class TaskOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    title: str
+    description: str | None
+    status: TaskStatus
+    priority: TaskPriority
+    due_date: date | None
+    created_at: datetime
+    updated_at: datetime
+
+
+class TaskList(BaseModel):
+    items: list[TaskOut]
+    total: int

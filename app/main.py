@@ -9,7 +9,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from app.config import get_settings
-from app.routers import auth
+from app.routers import auth, tasks
 from app.security import dummy_hash
 
 
@@ -57,6 +57,7 @@ async def validation_error_handler(request: Request, exc: RequestValidationError
 
 
 app.include_router(auth.router)
+app.include_router(tasks.router)
 
 
 @app.get("/health", tags=["health"])
