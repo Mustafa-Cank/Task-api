@@ -541,7 +541,8 @@ def test_real_database_error_does_not_log_the_data(
     "url, content, content_type",
     [
         ("/tasks", b'{"title": "\xff"}', "application/json"),
-        ("/tasks", b"[" * 5000 + b"]" * 5000, "application/json"),
+        # deeper than the json parser allows on any system (windows and linux differ)
+        ("/tasks", b"[" * 100_000 + b"]" * 100_000, "application/json"),
         ("/auth/login", b"x", "multipart/form-data"),
     ],
 )
