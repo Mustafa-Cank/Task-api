@@ -1,0 +1,44 @@
+# values come from the shell or from a .env file next to this file (see .env.example).
+# SECRET_KEY and POSTGRES_PASSWORD have no default, compose stops with an error without them
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-tasks}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-tasks}
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      # $$ so the variables are read inside the container, not by compose
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    # no ports here, only the api can reach the database
+    restart: unless-stopped
+
+  api:
+    build: .
+    # a small init process as pid 1, so a stop signal also works while the start
+    # script is still running the migrations. uvicorn is exec'd after that
+    init: true
+    environment:
+      SECRET_KEY: ${SECRET_KEY:?set SECRET_KEY in .env}
+      # no password in the url, so special characters in it can't break the url.
+      # the postgres driver (libpq) reads it from PGPASSWORD instead
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-tasks}@db:5432/${POSTGRES_DB:-tasks}
+      PGPASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      ACCESS_TOKEN_EXPIRE_MINUTES: ${ACCESS_TOKEN_EXPIRE_MINUTES:-30}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+    # only reachable from this machine, not from the network
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  db-data:

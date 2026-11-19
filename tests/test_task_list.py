@@ -382,8 +382,8 @@ def test_priority_sort_compiles_to_case_for_postgres():
 
 
 def test_runtime_postgres_sql_sends_offset_as_integer():
-    # without literal_binds this is the sql psycopg really runs. the INTEGER cast
-    # on OFFSET is why MAX_OFFSET has to fit in 32 bits
+    # without literal_binds this is the sql psycopg really runs. for bigger
+    # offsets sqlalchemy casts to BIGINT instead, see the test below
     items, _ = build_list_queries(7, None, None, TaskSort.CREATED_AT_DESC, 20, 40)
     sql = " ".join(str(items.compile(dialect=psycopg.dialect())).split())
     assert sql.endswith("LIMIT %(param_1)s::INTEGER OFFSET %(param_2)s::INTEGER")
@@ -391,3 +391,12 @@ def test_runtime_postgres_sql_sends_offset_as_integer():
 
 def test_max_offset_fits_in_postgres_integer():
     assert MAX_OFFSET <= 2**31 - 1
+
+
+@pytest.mark.parametrize("offset, cast", [(MAX_OFFSET, "INTEGER"), (MAX_OFFSET + 1, "BIGINT")])
+def test_runtime_offset_cast_depends_on_size(offset, cast):
+    # sqlalchemy picks the cast from the value, so offsets above 32 bits
+    # would still work on postgres. MAX_OFFSET stays the smaller one
+    items, _ = build_list_queries(7, None, None, TaskSort.CREATED_AT_DESC, 20, offset)
+    sql = " ".join(str(items.compile(dialect=psycopg.dialect())).split())
+    assert sql.endswith(f"OFFSET %(param_2)s::{cast}")

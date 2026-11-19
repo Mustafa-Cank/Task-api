@@ -4,10 +4,12 @@ from datetime import UTC, datetime, timedelta
 import jwt
 import pytest
 from fastapi import FastAPI
+from fastapi.responses import StreamingResponse
 from fastapi.testclient import TestClient
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
+from app import errors as errors_module
 from app.config import get_settings
 from app.errors import (
     INTERNAL_ERROR,
@@ -15,7 +17,7 @@ from app.errors import (
     ValidationErrorResponse,
     add_error_handlers,
 )
-from app.main import MAX_BODY_SIZE, app
+from app.main import MAX_BODY_SIZE, TaskAPI, app
 from app.models import Task
 from app.routers import auth as auth_router
 from app.routers import tasks as tasks_router
@@ -342,8 +344,9 @@ def test_description_explains_both_error_shapes(client):
 
 @pytest.fixture
 def server_error_client(client):
-    # starlette raises the error again after the 500 is sent, the test client
-    # would pass it on to the test without this flag
+    # our app no longer raises the error again (see LoggedErrorFilter), so the
+    # flag is only a fallback: a broken filter then fails the checks below
+    # instead of crashing the test
     return TestClient(app, raise_server_exceptions=False)
 
 
@@ -411,11 +414,51 @@ def test_handler_works_on_any_route(caplog):
     assert "Unhandled error on GET /boom" in caplog.text
 
 
-def test_error_is_raised_again_without_the_flag(client, monkeypatch):
-    # the normal client shows that the handler does not hide the error from the server
+def test_logged_error_is_not_raised_again(client, monkeypatch, caplog):
+    # the normal client raises any error that reaches the server. the handler
+    # already logged this one, so the server must not get it (and log it) again
     monkeypatch.setattr(auth_router, "hash_password", lambda password: 1 / 0)
-    with pytest.raises(ZeroDivisionError):
+    caplog.set_level(logging.ERROR)
+
+    response = client.post(
+        "/auth/register", json={"email": "ali@example.com", "password": "12345678"}
+    )
+    assert_message_error(response, 500, INTERNAL_ERROR)
+    errors = [r for r in caplog.records if r.levelno >= logging.ERROR]
+    assert len(errors) == 1
+    assert errors[0].name == "app.errors"
+    assert isinstance(errors[0].exc_info[1], ZeroDivisionError)
+
+
+def test_error_the_handler_did_not_log_is_raised(client, monkeypatch):
+    # if the handler itself fails, nothing was logged, so the server has to see it
+    def broken_log(*args, **kwargs):
+        raise RuntimeError("logging failed")
+
+    monkeypatch.setattr(errors_module.logger, "exception", broken_log)
+    monkeypatch.setattr(auth_router, "hash_password", lambda password: 1 / 0)
+    with pytest.raises(RuntimeError, match="logging failed"):
         client.post("/auth/register", json={"email": "ali@example.com", "password": "12345678"})
+
+
+def test_error_in_a_half_sent_response_is_raised(caplog):
+    # the 500 can't be sent any more, so the server must see the error and
+    # close the connection, even though our handler logged it
+    small_app = TaskAPI()
+    add_error_handlers(small_app)
+
+    @small_app.get("/stream")
+    def stream():
+        def chunks():
+            yield b"first part"
+            raise RuntimeError("stream broke")
+
+        return StreamingResponse(chunks())
+
+    caplog.set_level(logging.ERROR, logger="app.errors")
+    with pytest.raises(RuntimeError, match="stream broke"):
+        TestClient(small_app).get("/stream")
+    assert "Unhandled error on GET /stream" in caplog.text
 
 
 @pytest.mark.parametrize(
@@ -481,7 +524,11 @@ def test_real_database_error_does_not_log_the_data(
     )
     assert_message_error(response, 500, INTERNAL_ERROR)
     assert "Unhandled error on POST /tasks" in caplog.text
-    assert "no such table: tasks" in caplog.text
+    # the database's own message, sqlite and postgres say it differently
+    if engine.dialect.name == "postgresql":
+        assert 'relation "tasks" does not exist' in caplog.text
+    else:
+        assert "no such table: tasks" in caplog.text
     assert title not in caplog.text
     assert description not in caplog.text
     assert "hidden due to hide_parameters" in caplog.text

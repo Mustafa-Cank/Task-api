@@ -1,0 +1,16 @@
+# only what the image needs goes to the builder. everything else stays out:
+# .git, .github, .venv, .env, tests, local databases, caches, coverage and docs
+*
+
+!requirements.txt
+!alembic.ini
+!alembic
+!app
+!docker/start.sh
+!docker/logging.json
+
+# no caches or local databases from inside the folders above
+**/__pycache__
+**/*.py[cod]
+**/*.db
+**/*.db-*

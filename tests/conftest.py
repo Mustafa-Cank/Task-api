@@ -1,16 +1,26 @@
 import os
+import uuid
 
 # a test-only key, must be set before the app settings are imported
-os.environ["SECRET_KEY"] = "test-secret-key-only-for-pytest-0123456789abcdef"
+TEST_SECRET_KEY = "test-secret-key-only-for-pytest-0123456789abcdef"
+os.environ["SECRET_KEY"] = TEST_SECRET_KEY
 
 import pytest  # noqa: E402
 from pwdlib import PasswordHash  # noqa: E402
 from pwdlib.hashers.bcrypt import BcryptHasher  # noqa: E402
+from sqlalchemy import text  # noqa: E402
+from sqlalchemy.engine import make_url  # noqa: E402
 from sqlalchemy.orm import Session, sessionmaker  # noqa: E402
 from sqlalchemy.pool import StaticPool  # noqa: E402
 
 from app import security  # noqa: E402
 from app.database import Base, make_engine  # noqa: E402
+
+# set this to run the tests on postgres instead of in-memory sqlite, e.g.
+# postgresql+psycopg://postgres@localhost:5432/tasks_test
+# every table in that database is dropped, so never point it at real data
+TEST_DATABASE_URL = os.environ.get("TEST_DATABASE_URL")
+ON_POSTGRES = bool(TEST_DATABASE_URL)
 
 # bcrypt with cost 12 is slow on purpose, the tests use the lowest cost (4)
 # so they run fast. test_security checks the real hasher still uses 12
@@ -20,11 +30,38 @@ security.dummy_hash.cache_clear()
 
 @pytest.fixture
 def engine():
-    # fresh in-memory database for every test
-    engine = make_engine("sqlite://", poolclass=StaticPool)
-    Base.metadata.create_all(engine)
-    yield engine
+    if ON_POSTGRES:
+        # empty tables for every test, dropped again at the end
+        engine = make_engine(TEST_DATABASE_URL)
+        Base.metadata.drop_all(engine)
+        Base.metadata.create_all(engine)
+        yield engine
+        Base.metadata.drop_all(engine)
+    else:
+        # fresh in-memory database for every test
+        engine = make_engine("sqlite://", poolclass=StaticPool)
+        Base.metadata.create_all(engine)
+        yield engine
     engine.dispose()
+
+
+@pytest.fixture
+def migration_url(tmp_path):
+    """An empty database for the migration tests, apart from the other tests."""
+    if not ON_POSTGRES:
+        yield f"sqlite:///{tmp_path / 'migrate.db'}"
+        return
+
+    # on postgres a new schema, and the url makes it the default for every connection
+    schema = f"migrations_{uuid.uuid4().hex[:12]}"
+    admin = make_engine(TEST_DATABASE_URL)
+    with admin.begin() as conn:
+        conn.execute(text(f"CREATE SCHEMA {schema}"))
+    url = make_url(TEST_DATABASE_URL).update_query_dict({"options": f"-csearch_path={schema}"})
+    yield url.render_as_string(hide_password=False)
+    with admin.begin() as conn:
+        conn.execute(text(f"DROP SCHEMA {schema} CASCADE"))
+    admin.dispose()
 
 
 @pytest.fixture

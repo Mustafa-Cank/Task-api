@@ -18,7 +18,7 @@ from pydantic import BaseModel, Field
 from starlette.datastructures import Headers
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.routing import Match
-from starlette.types import ASGIApp, Receive, Scope, Send
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 logger = logging.getLogger(__name__)
 
@@ -30,6 +30,9 @@ EMAIL_TAKEN = "Email is already registered"
 TASK_NOT_FOUND = "Task not found"
 INTERNAL_ERROR = "Internal server error"
 CONTENT_TOO_LARGE = "Content Too Large"
+
+# set in the request scope by the 500 handler, holds the error it logged
+LOGGED_ERROR_KEY = "task_api.logged_error"
 
 # the order the Allow header lists methods in
 HTTP_METHODS = ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")
@@ -175,6 +178,8 @@ async def unhandled_error_handler(request: Request, exc: Exception) -> JSONRespo
     # only method and path are logged, never the body, query or headers,
     # so no passwords or tokens end up in the logs
     logger.exception("Unhandled error on %s %s", request.method, request.url.path)
+    # mark it as logged, so LoggedErrorFilter can stop it from being logged again
+    request.scope[LOGGED_ERROR_KEY] = exc
     return JSONResponse(status_code=500, content={"detail": INTERNAL_ERROR})
 
 
@@ -205,9 +210,43 @@ class ContentLengthLimit:
         await self.app(scope, receive, send)
 
 
+class LoggedErrorFilter:
+    """Stops an error that the 500 handler already logged from going further.
+
+    After our handler logs the error and sends the 500, starlette raises the
+    same error again, so uvicorn would log the whole traceback a second time
+    ("Exception in ASGI application") and close the connection.
+    Only errors that were logged and whose response was sent in full are stopped.
+    Anything else is passed on as before, for example when a response broke
+    halfway, uvicorn still has to close that connection.
+    Like ContentLengthLimit it runs outside the 500 handler, so it must never
+    raise an error of its own.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        response_done = False
+
+        async def send_and_watch(message: Message) -> None:
+            nonlocal response_done
+            await send(message)
+            if message.get("type") == "http.response.body" and not message.get("more_body"):
+                response_done = True
+
+        try:
+            await self.app(scope, receive, send_and_watch)
+        except Exception as exc:
+            # pop, so the scope and the error don't keep each other alive
+            logged = scope.pop(LOGGED_ERROR_KEY, None) is exc
+            if not (logged and response_done):
+                raise
+
+
 def add_error_handlers(app: FastAPI) -> None:
     app.add_exception_handler(RequestValidationError, validation_error_handler)
     app.add_exception_handler(StarletteHTTPException, http_error_handler)
-    # starlette runs this one for any other exception, then raises it again
-    # so the server can log it too
+    # starlette runs this one for any other exception, then raises it again.
+    # LoggedErrorFilter (added in app.main) stops that second copy
     app.add_exception_handler(Exception, unhandled_error_handler)

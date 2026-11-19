@@ -5,7 +5,7 @@ from fastapi import FastAPI
 from starlette.types import ASGIApp
 
 from app.config import get_settings
-from app.errors import ContentLengthLimit, add_error_handlers
+from app.errors import ContentLengthLimit, LoggedErrorFilter, add_error_handlers
 from app.routers import auth, tasks
 from app.security import dummy_hash
 
@@ -26,8 +26,10 @@ MAX_BODY_SIZE = 1024 * 1024
 class TaskAPI(FastAPI):
     def build_middleware_stack(self) -> ASGIApp:
         # the Content-Length check has to sit outside fastapi's own body limit,
-        # which would answer with plain text instead of JSON
-        return ContentLengthLimit(super().build_middleware_stack(), self.max_body_size)
+        # which would answer with plain text instead of JSON.
+        # the filter is outermost, so it sees errors after the 500 was sent
+        app = ContentLengthLimit(super().build_middleware_stack(), self.max_body_size)
+        return LoggedErrorFilter(app)
 
 
 DESCRIPTION = """REST API for tracking personal tasks, with JWT login.

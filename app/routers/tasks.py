@@ -13,7 +13,8 @@ from app.schemas import TaskCreate, TaskList, TaskOut, TaskSort, TaskUpdate
 router = APIRouter(prefix="/tasks", tags=["tasks"])
 
 MAX_LIMIT = 100
-# postgres gets OFFSET as an INTEGER parameter, a bigger number would be an error
+# sqlite and postgres both fail above 64 bits. 32 bits is far more than
+# anyone can page through and keeps the limit the same as the ids
 MAX_OFFSET = 2**31 - 1
 # query parameters that only make sense once, "?status=todo&status=done" is an error
 SINGLE_VALUE_PARAMS = ("status", "priority", "sort", "limit", "offset")

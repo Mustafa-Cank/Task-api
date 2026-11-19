@@ -10,7 +10,9 @@ from app.database import Base, UTCDateTime, make_engine
 config = context.config
 
 if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
+    # keep loggers that already exist (like app.errors) working, the default
+    # would switch them off when migrations run inside the same process
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 target_metadata = Base.metadata
 
