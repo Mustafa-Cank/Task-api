@@ -7,7 +7,8 @@ from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy.orm import Session
 
 from app.database import SessionLocal
-from app.models import User
+from app.errors import CREDENTIALS_ERROR, TOKEN_EXPIRED
+from app.models import MAX_ID, User
 from app.security import decode_access_token
 
 # relative url so it still works behind a path prefix
@@ -23,7 +24,7 @@ def get_db() -> Iterator[Session]:
         db.close()
 
 
-def credentials_error(detail: str = "Could not validate credentials") -> HTTPException:
+def credentials_error(detail: str = CREDENTIALS_ERROR) -> HTTPException:
     return HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail=detail,
@@ -40,7 +41,7 @@ def get_current_user(
     try:
         payload = decode_access_token(token)
     except jwt.ExpiredSignatureError:
-        raise credentials_error("Token has expired") from None
+        raise credentials_error(TOKEN_EXPIRED) from None
     except jwt.InvalidTokenError:
         raise credentials_error() from None
 
@@ -48,6 +49,9 @@ def get_current_user(
         user_id = int(payload["sub"])
     except (TypeError, ValueError):
         raise credentials_error() from None
+    # a huge id would make the database driver raise instead of finding nobody
+    if not 1 <= user_id <= MAX_ID:
+        raise credentials_error()
 
     user = db.get(User, user_id)
     if user is None:

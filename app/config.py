@@ -10,7 +10,10 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 
 class DatabaseSettings(BaseSettings):
     # values come from environment variables or the .env file in the project root
-    model_config = SettingsConfigDict(env_file=BASE_DIR / ".env", extra="ignore")
+    # hide_input_in_errors keeps a bad SECRET_KEY out of the startup error
+    model_config = SettingsConfigDict(
+        env_file=BASE_DIR / ".env", extra="ignore", hide_input_in_errors=True
+    )
 
     database_url: str = "sqlite:///./tasks.db"
 

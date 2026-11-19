@@ -48,7 +48,9 @@ class Base(DeclarativeBase):
 def make_engine(url: str, **kwargs) -> Engine:
     is_sqlite = url.startswith("sqlite")
     connect_args = {"check_same_thread": False} if is_sqlite else {}
-    engine = create_engine(url, connect_args=connect_args, **kwargs)
+    # hide_parameters keeps the values (titles, emails, hashes) out of
+    # error messages, so they don't end up in the logs
+    engine = create_engine(url, connect_args=connect_args, hide_parameters=True, **kwargs)
 
     if is_sqlite:
         # sqlite ignores foreign keys unless this is turned on

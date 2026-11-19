@@ -7,20 +7,39 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.deps import CurrentUser, DbSession
+from app.errors import (
+    BAD_LOGIN,
+    CONFLICT,
+    EMAIL_TAKEN,
+    LOGIN_FAILED,
+    UNAUTHORIZED,
+    invalid_input,
+)
 from app.models import User
 from app.schemas import Token, UserCreate, UserOut, normalize_email
 from app.security import create_access_token, dummy_hash, hash_password, verify_password
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
-EMAIL_TAKEN = "Email is already registered"
-
 
 def get_user_by_email(db: Session, email: str) -> User | None:
     return db.scalar(select(User).where(User.email == email))
 
 
-@router.post("/register", response_model=UserOut, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/register",
+    response_model=UserOut,
+    status_code=status.HTTP_201_CREATED,
+    responses=CONFLICT
+    | invalid_input(
+        password_too_short={
+            "type": "string_too_short",
+            "loc": ["body", "password"],
+            "msg": "String should have at least 8 characters",
+            "ctx": {"min_length": 8},
+        }
+    ),
+)
 def register(data: UserCreate, db: DbSession) -> User:
     if get_user_by_email(db, data.email) is not None:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=EMAIL_TAKEN)
@@ -37,7 +56,18 @@ def register(data: UserCreate, db: DbSession) -> User:
     return user
 
 
-@router.post("/login", response_model=Token)
+@router.post(
+    "/login",
+    response_model=Token,
+    responses=BAD_LOGIN
+    | invalid_input(
+        missing_password={
+            "type": "missing",
+            "loc": ["body", "password"],
+            "msg": "Field required",
+        }
+    ),
+)
 def login(form: Annotated[OAuth2PasswordRequestForm, Depends()], db: DbSession) -> Token:
     # the form field is called username, but we use the email there
     try:
@@ -58,12 +88,12 @@ def login(form: Annotated[OAuth2PasswordRequestForm, Depends()], db: DbSession) 
     if not password_ok:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Incorrect email or password",
+            detail=LOGIN_FAILED,
             headers={"WWW-Authenticate": "Bearer"},
         )
     return Token(access_token=create_access_token(user.id))
 
 
-@router.get("/me", response_model=UserOut)
+@router.get("/me", response_model=UserOut, responses=UNAUTHORIZED)
 def read_me(user: CurrentUser) -> User:
     return user

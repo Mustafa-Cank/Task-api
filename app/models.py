@@ -6,6 +6,9 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base, UTCDateTime
 
+# biggest id that fits in an INTEGER column on postgres
+MAX_ID = 2**31 - 1
+
 
 def utc_now() -> datetime:
     return datetime.now(UTC)

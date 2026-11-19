@@ -6,13 +6,12 @@ from sqlalchemy import Select, case, func, select
 from sqlalchemy.orm import Session
 
 from app.deps import CurrentUser, DbSession
-from app.models import Task, TaskPriority, TaskStatus, User
+from app.errors import NOT_FOUND, TASK_NOT_FOUND, UNAUTHORIZED, invalid_input
+from app.models import MAX_ID, Task, TaskPriority, TaskStatus, User
 from app.schemas import TaskCreate, TaskList, TaskOut, TaskSort, TaskUpdate
 
 router = APIRouter(prefix="/tasks", tags=["tasks"])
 
-# biggest id that fits in an INTEGER column on postgres
-MAX_ID = 2**31 - 1
 MAX_LIMIT = 100
 # postgres gets OFFSET as an INTEGER parameter, a bigger number would be an error
 MAX_OFFSET = 2**31 - 1
@@ -52,7 +51,7 @@ def get_task_or_404(db: Session, user: User, task_id: int) -> Task:
     if 1 <= task_id <= MAX_ID:
         task = db.scalar(select(Task).where(Task.id == task_id, Task.user_id == user.id))
     if task is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found")
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=TASK_NOT_FOUND)
     return task
 
 
@@ -94,7 +93,41 @@ def build_list_queries(
     return items, total
 
 
-@router.post("", response_model=TaskOut, status_code=status.HTTP_201_CREATED)
+# 422 examples for the docs, copied from real responses
+ID_NOT_A_NUMBER = {
+    "type": "int_parsing",
+    "loc": ["path", "task_id"],
+    "msg": "Input should be a valid integer, unable to parse string as an integer",
+}
+BAD_STATUS = {
+    "type": "enum",
+    "loc": ["body", "status"],
+    "msg": "Input should be 'todo', 'doing' or 'done'",
+    "ctx": {"expected": "'todo', 'doing' or 'done'"},
+}
+BAD_TASK_ID = invalid_input(id_not_a_number=ID_NOT_A_NUMBER)
+
+
+@router.post(
+    "",
+    response_model=TaskOut,
+    status_code=status.HTTP_201_CREATED,
+    responses={
+        201: {
+            "description": "Task created",
+            "headers": {
+                "Location": {
+                    "description": "Path of the new task, e.g. /tasks/1",
+                    "schema": {"type": "string"},
+                }
+            },
+        }
+    }
+    | UNAUTHORIZED
+    | invalid_input(
+        missing_title={"type": "missing", "loc": ["body", "title"], "msg": "Field required"}
+    ),
+)
 def create_task(
     data: TaskCreate, db: DbSession, user: CurrentUser, request: Request, response: Response
 ) -> Task:
@@ -107,7 +140,25 @@ def create_task(
     return task
 
 
-@router.get("", response_model=TaskList, dependencies=[Depends(no_repeated_params)])
+@router.get(
+    "",
+    response_model=TaskList,
+    dependencies=[Depends(no_repeated_params)],
+    responses=UNAUTHORIZED
+    | invalid_input(
+        limit_too_big={
+            "type": "less_than_equal",
+            "loc": ["query", "limit"],
+            "msg": "Input should be less than or equal to 100",
+            "ctx": {"le": 100},
+        },
+        repeated_parameter={
+            "type": "repeated_value",
+            "loc": ["query", "status"],
+            "msg": "status can only be given once",
+        },
+    ),
+)
 def list_tasks(
     db: DbSession,
     user: CurrentUser,
@@ -129,12 +180,18 @@ def list_tasks(
     }
 
 
-@router.get("/{task_id}", response_model=TaskOut)
+@router.get("/{task_id}", response_model=TaskOut, responses=UNAUTHORIZED | NOT_FOUND | BAD_TASK_ID)
 def get_task(task_id: int, db: DbSession, user: CurrentUser) -> Task:
     return get_task_or_404(db, user, task_id)
 
 
-@router.patch("/{task_id}", response_model=TaskOut)
+@router.patch(
+    "/{task_id}",
+    response_model=TaskOut,
+    responses=UNAUTHORIZED
+    | NOT_FOUND
+    | invalid_input(id_not_a_number=ID_NOT_A_NUMBER, bad_status=BAD_STATUS),
+)
 def update_task(task_id: int, data: TaskUpdate, db: DbSession, user: CurrentUser) -> Task:
     task = get_task_or_404(db, user, task_id)
     # only the fields that were in the request body
@@ -145,7 +202,11 @@ def update_task(task_id: int, data: TaskUpdate, db: DbSession, user: CurrentUser
     return task
 
 
-@router.delete("/{task_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete(
+    "/{task_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses={204: {"description": "Task deleted"}} | UNAUTHORIZED | NOT_FOUND | BAD_TASK_ID,
+)
 def delete_task(task_id: int, db: DbSession, user: CurrentUser) -> None:
     task = get_task_or_404(db, user, task_id)
     db.delete(task)

@@ -1,14 +1,11 @@
-import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from typing import Any
 
-from fastapi import FastAPI, Request
-from fastapi.encoders import jsonable_encoder
-from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi import FastAPI
+from starlette.types import ASGIApp
 
 from app.config import get_settings
+from app.errors import ContentLengthLimit, add_error_handlers
 from app.routers import auth, tasks
 from app.security import dummy_hash
 
@@ -22,39 +19,43 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     yield
 
 
-app = FastAPI(
+# biggest request body we accept, in bytes
+MAX_BODY_SIZE = 1024 * 1024
+
+
+class TaskAPI(FastAPI):
+    def build_middleware_stack(self) -> ASGIApp:
+        # the Content-Length check has to sit outside fastapi's own body limit,
+        # which would answer with plain text instead of JSON
+        return ContentLengthLimit(super().build_middleware_stack(), self.max_body_size)
+
+
+DESCRIPTION = """REST API for tracking personal tasks, with JWT login.
+
+Errors come in two shapes:
+
+- **422** (the request did not pass validation) returns a list,
+  `{"detail": [{"type": ..., "loc": [...], "msg": ..., "ctx": {...}}]}`.
+  `ctx` is only there when the error has extra info. The rejected input is never sent back.
+- **Every other error** (400, 401, 404, 405, 409, 413, 500, ...) returns one message,
+  `{"detail": "<message>"}`.
+
+A body that can't be parsed at all (for example invalid UTF-8 or JSON nested too deep)
+gives 400. A body over 1 MB gives 413 `{"detail": "Content Too Large"}`.
+Requests the server itself rejects as malformed HTTP (for example a bad Content-Length)
+get a plain-text 400 from the server before they reach the app.
+"""
+
+app = TaskAPI(
     title="Task API",
-    description="REST API for tracking personal tasks, with JWT login.",
+    description=DESCRIPTION,
     version="0.1.0",
     lifespan=lifespan,
+    max_body_size=MAX_BODY_SIZE,
+    # debug pages would show tracebacks to the client
+    debug=False,
 )
-
-
-class AsciiJSONResponse(JSONResponse):
-    # escapes every non ascii character, so a broken one (like a lone
-    # surrogate) can't crash the utf-8 encoding of the body
-    def render(self, content: Any) -> bytes:
-        return json.dumps(content, ensure_ascii=True, separators=(",", ":")).encode("ascii")
-
-
-def clean_error(error: dict) -> dict:
-    # same shape as fastapi's default, but without "input",
-    # which could send the password back to the client
-    cleaned = {"type": error["type"], "loc": error["loc"], "msg": error["msg"]}
-    if error.get("ctx"):
-        # ctx can hold exception objects, turn those into text
-        cleaned["ctx"] = {
-            key: value if isinstance(value, str | int | float | bool | None) else str(value)
-            for key, value in error["ctx"].items()
-        }
-    return cleaned
-
-
-@app.exception_handler(RequestValidationError)
-async def validation_error_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
-    errors = [clean_error(error) for error in exc.errors()]
-    return AsciiJSONResponse(status_code=422, content={"detail": jsonable_encoder(errors)})
-
+add_error_handlers(app)
 
 app.include_router(auth.router)
 app.include_router(tasks.router)
