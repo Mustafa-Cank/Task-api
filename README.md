@@ -3,7 +3,7 @@
 [![tests](https://github.com/Mustafa-Cank/Task-api/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/Mustafa-Cank/Task-api/actions/workflows/tests.yml?query=branch%3Amain)
 
 A REST API for tracking personal tasks, built with FastAPI and SQLAlchemy.
-I made it as a solo portfolio project.
+I made it as a solo portfolio project. I developed it locally from September 2026 and first uploaded it to GitHub in November 2026.
 
 ## Overview
 
